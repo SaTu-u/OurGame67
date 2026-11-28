@@ -1,0 +1,33 @@
+#include "main.h"
+
+#include <ncine/Application.h>
+#include <ncine/AppConfiguration.h>
+
+nctl::UniquePtr<nc::IAppEventHandler> createAppEventHandler()
+{
+	return nctl::makeUnique<MyEventHandler>();
+}
+
+void MyEventHandler::onPreInit(nc::AppConfiguration &config)
+{
+#if defined(__ANDROID__)
+	config.dataPath() = "asset::";
+#elif defined(__EMSCRIPTEN__)
+	config.dataPath() = "/";
+#else
+	#ifdef NCPROJECT_DEFAULT_DATA_DIR
+	config.dataPath() = NCPROJECT_DEFAULT_DATA_DIR;
+	#else
+	config.dataPath() = "data/";
+	#endif
+#endif
+
+	config.window.title = "Из пикселей в люди";
+	config.window.iconFilename = "icon48.png";
+}
+
+void MyEventHandler::onKeyReleased(const nc::KeyboardEvent &event)
+{
+	if (event.sym == nc::KeySym::ESCAPE)
+		nc::theApplication().quit();
+}
