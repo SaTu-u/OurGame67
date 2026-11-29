@@ -3,7 +3,7 @@ set(NCPROJECT_EXE_NAME "ourgame")
 set(NCPROJECT_VENDOR "Тимур, Алина, Егор")
 set(NCPROJECT_COPYRIGHT "Copyright ©2026 ${NCPROJECT_VENDOR}")
 set(NCPROJECT_DESCRIPTION "Из пикселя в люди")
-set(NCPROJECT_REVERSE_DNS "io.github.satu-u.ourgame")
+set(NCPROJECT_REVERSE_DNS "io.github.satuu.ourgame")
 
 set(NCPROJECT_INCLUDE_DIRS include)
 
@@ -11,6 +11,13 @@ set(NCPROJECT_SOURCES
 	include/main.h
 	src/main.cpp
 )
+
+# Чтобы русские буквы в коде правильно работали в Visual Studio
+function(callback_after_target)
+	if(MSVC)
+		target_compile_options(${NCPROJECT_EXE_NAME} PRIVATE /utf-8)
+	endif()
+endfunction()
 
 # Don't edit beyond this line
 if(CMAKE_SYSTEM_NAME STREQUAL "Android")
