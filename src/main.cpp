@@ -8,6 +8,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 // Размеры. Игра рисуется как будто в окне 320x180, а потом всё увеличено в 3 раза
@@ -22,6 +23,8 @@ const float WALK_SPEED = 70;
 const float JUMP_SPEED = 200;
 const float GRAVITY = 600;
 const float BUG_SPEED = 20;
+const float DASH_SPEED = 220;
+const float DASH_TIME = 0.2f;
 
 // Текст перед игрой. Enter — следующая страница
 const int INTRO_PAGES = 4;
@@ -32,11 +35,22 @@ const char *introPages[INTRO_PAGES] = {
 	"Где-то здесь Алина. Найди её.\n\nСобирай пиксели: из них этот мир\nсобирает себя обратно.",
 };
 
-// Карта уровня, строки сверху вниз.
-// # блок  ^ шипы  P старт  * пиксель  x жук  C чекпоинт  A Алина  F финиш
-const int LEVEL_W = 110;
+// Текст после второго уровня
+const int OUTRO_PAGES = 4;
+const char *outroPages[OUTRO_PAGES] = {
+	"За Разломом не было ничего.\nТолько белый свет.\n\nАлина: Это твой выход, Тимур.",
+	"Егор: Дальше мы не пойдём. Наш мир здесь.\n\nА в твоём тоже есть Алина и Егор.\nТе, кому ты сказал «мне всё равно».",
+	"Тимур: Я понял.\nМне не всё равно.\n\nАлина: Тогда иди. И скажи это им,\nа не нам.",
+	"Тимур шагнул в свет...\n\n...и проснулся.",
+};
+
+// Карты уровней, строки сверху вниз.
+// # блок  ^ шипы  P старт  * пиксель  x жук  C чекпоинт
+// A Алина  E Егор  F финиш
 const int LEVEL_H = 18;
-const char *level[LEVEL_H] = {
+
+// Уровень 1: Кривой лес. Тут Тимур встречает Алину
+const char *level1[LEVEL_H] = {
 	"..............................................................................................................",
 	"..............................................................................................................",
 	"..............................................................................................................",
@@ -55,6 +69,28 @@ const char *level[LEVEL_H] = {
 	"######################...#######################...##########...##############################################",
 	"######################...#######################...##########...##############################################",
 	"######################...#######################...##########...##############################################",
+};
+
+// Уровень 2: Серая равнина и Разлом. Тут Тимур встречает Егора
+const char *level2[LEVEL_H] = {
+	"........................................................................................................................",
+	"........................................................................................................................",
+	"........................................................................................................................",
+	"........................................................................................................................",
+	"........................................................................................................................",
+	"........................................................................................................................",
+	"...........................................**...........................................................................",
+	"..........................................####..........................................................................",
+	"........................................................................................................................",
+	".............*.......................**.................................................................................",
+	".............##.....................####....................*...........................................................",
+	".............##.....*.....*......................*..........................................*..*..*.....................",
+	".............##.........................................................*.....................................*.........",
+	"..P...*.*....##...........^^.....x...................C....^^^^^...#...x...#...C.....E....................*.x.......F....",
+	"###################...##########################...#######################################...........###################",
+	"###################...##########################...#######################################...........###################",
+	"###################...##########################...#######################################...........###################",
+	"###################...##########################...#######################################...........###################",
 };
 
 nctl::UniquePtr<nc::IAppEventHandler> createAppEventHandler()
@@ -85,70 +121,85 @@ void MyEventHandler::onInit()
 {
 	nc::SceneNode &root = nc::theApplication().rootNode();
 
-	// Шрифт с русскими буквами (обычные шрифты nCine только английские)
-	font = std::make_unique<nc::Font>(nc::fs::joinPath(nc::fs::dataPath(), "pixel_font.fnt").data());
-	font->texture()->setMagFiltering(nc::Texture::Filtering::NEAREST);
+	// Шрифт с русскими буквами (обычные шрифты nCine только английские).
+	// Картинку шрифта грузим сами: иначе шрифт не грузится, если в пути к игре есть русские буквы
+	nc::Texture *fontTexture = loadTexture("pixel_font.png");
+	font = std::make_unique<nc::Font>(nc::fs::joinPath(nc::fs::dataPath(), "pixel_font.fnt").data(), fontTexture);
 
-	introText = std::make_unique<nc::TextNode>(&root, font.get());
-	introText->setScale(2);
-	introText->setAlignment(nc::TextNode::Alignment::CENTER);
-	introText->setPosition(SCREEN_W * SCALE / 2, SCREEN_H * SCALE / 2);
-	showIntroPage();
+	loadTextures();
+
+	// Звуки и музыка
+	jumpSound = loadSound("sounds/jump.ogg");
+	pixelSound = loadSound("sounds/pixel.ogg");
+	hurtSound = loadSound("sounds/hurt.ogg");
+	stompSound = loadSound("sounds/stomp.ogg");
+	dashSound = loadSound("sounds/dash.ogg");
+	checkpointSound = loadSound("sounds/checkpoint.ogg");
+	friendSound = loadSound("sounds/friend.ogg");
+	finishSound = loadSound("sounds/finish.ogg");
+	music = std::make_unique<nc::AudioStreamPlayer>(nc::fs::joinPath(nc::fs::dataPath(), "sounds/music.ogg").data());
+	music->setLooping(true); // играет по кругу
+	music->setGain(0.5f);    // потише, чтобы не заглушала звуки
+
+	// Текст на чёрном экране: вступление, концовка и титры
+	pageText = std::make_unique<nc::TextNode>(&root, font.get());
+	pageText->setScale(2);
+	pageText->setAlignment(nc::TextNode::Alignment::CENTER);
+	pageText->setPosition(SCREEN_W * SCALE / 2, SCREEN_H * SCALE / 2);
 
 	// Фон на весь экран, он не двигается
-	background = addSprite(&root, loadTexture("full_level_1.png"), SCREEN_W * SCALE / 2, SCREEN_H * SCALE / 2);
+	background = addSprite(&root, backgrounds[0], SCREEN_W * SCALE / 2, SCREEN_H * SCALE / 2);
 	background->setScale(SCALE);
 
 	// Всё, что на уровне, лежит внутри world. Его увеличиваем в 3 раза и двигаем как камеру
 	world = std::make_unique<nc::SceneNode>(&root);
 	world->setScale(SCALE);
 	world->setLayer(1);
-	buildLevel();
+
+	// Тимур, след от рывка и друзья, которые идут следом. Они нужны на всех уровнях
+	alinaFollower = addSprite(world.get(), loadTexture("alina_follower.png"), 0, 0);
+	alinaFollower->setLayer(2);
+	alinaFollower->setEnabled(false);
+	egorFollower = addSprite(world.get(), loadTexture("egor_follower.png"), 0, 0);
+	egorFollower->setLayer(2);
+	egorFollower->setEnabled(false);
+	dashTrail = addSprite(world.get(), loadTexture("timur_dash_trail.png"), 0, 0);
+	dashTrail->setLayer(2);
+	dashTrail->setEnabled(false);
+	hero = addSprite(world.get(), heroRight, 0, 0);
+	hero->setLayer(3); // Тимур рисуется поверх всего на уровне
 
 	// Шутка: как будто игру записали на старую программу
 	watermark = addSprite(&root, loadTexture("hypercam_watermark.png"), 6 + 115 * SCALE / 2.0f, SCREEN_H * SCALE - 6 - 15);
 	watermark->setScale(SCALE);
-	watermark->setLayer(3);
+	watermark->setLayer(4);
 
 	hudText = std::make_unique<nc::TextNode>(&root, font.get());
 	hudText->setScale(2);
 	hudText->setColor(0, 0, 0, 255);
 	hudText->setAnchorPoint(nc::DrawableNode::AnchorTopLeft);
 	hudText->setPosition(8, SCREEN_H * SCALE - 42);
-	hudText->setLayer(3);
+	hudText->setLayer(4);
 
 	messageText = std::make_unique<nc::TextNode>(&root, font.get());
 	messageText->setScale(2);
 	messageText->setColor(0, 0, 0, 255);
 	messageText->setAlignment(nc::TextNode::Alignment::CENTER);
 	messageText->setPosition(SCREEN_W * SCALE / 2, SCREEN_H * SCALE - 150);
-	messageText->setLayer(3);
+	messageText->setLayer(4);
 
-	// Пока идёт вступление, игру не показываем
-	background->setEnabled(false);
-	world->setEnabled(false);
-	watermark->setEnabled(false);
-	hudText->setEnabled(false);
-	messageText->setEnabled(false);
-
-	// Звуки
-	jumpSound = loadSound("sounds/jump.ogg");
-	pixelSound = loadSound("sounds/pixel.ogg");
-	hurtSound = loadSound("sounds/hurt.ogg");
-	stompSound = loadSound("sounds/stomp.ogg");
-	checkpointSound = loadSound("sounds/checkpoint.ogg");
-	friendSound = loadSound("sounds/friend.ogg");
-	finishSound = loadSound("sounds/finish.ogg");
-
-	// Фоновая музыка. Играет по кругу, начнётся вместе с уровнем
-	music = std::make_unique<nc::AudioStreamPlayer>(nc::fs::joinPath(nc::fs::dataPath(), "sounds/music.ogg").data());
-	music->setLooping(true);
-	music->setGain(0.5f); // громкость: 0 — тишина, 1 — полная
+	// Начинаем со вступления, игру пока не показываем
+	showGame(false);
+	screen = INTRO;
+	pages = introPages;
+	pageCount = INTRO_PAGES;
+	page = 0;
+	showPage();
 }
 
 void MyEventHandler::onFrameStart()
 {
-	if (inIntro)
+	if (screen != GAME)
 		return;
 
 	float dt = nc::theApplication().frameTime();
@@ -161,17 +212,18 @@ void MyEventHandler::onFrameStart()
 		updateHero(dt);
 		updateThings(dt);
 	}
+	updateFriends(dt);
 
 	// Камера: Тимур посередине экрана, но за края уровня не заезжаем
 	float cameraX = heroX - SCREEN_W / 2;
 	if (cameraX < 0)
 		cameraX = 0;
-	if (cameraX > LEVEL_W * TILE - SCREEN_W)
-		cameraX = LEVEL_W * TILE - SCREEN_W;
+	if (cameraX > levelW * TILE - SCREEN_W)
+		cameraX = levelW * TILE - SCREEN_W;
 	world->setPosition(-std::round(cameraX) * SCALE, 0);
 
-	std::string hud = "Пиксели: " + std::to_string(pixels) + "/" + std::to_string(pixelsTotal) +
-	                  "   Смерти: " + std::to_string(deaths);
+	std::string hud = "Уровень " + std::to_string(levelNumber) + "   Пиксели: " + std::to_string(pixels) + "/" +
+	                  std::to_string(pixelsTotal) + "   Смерти: " + std::to_string(deaths);
 	hudText->setString(hud.c_str());
 
 	if (messageTimer > 0)
@@ -195,26 +247,46 @@ void MyEventHandler::onKeyPressed(const nc::KeyboardEvent &event)
 	{
 		if (music->isPlaying())
 			music->pause();
-		else if (!inIntro)
+		else if (screen == GAME)
 			music->play();
 		return;
 	}
 
-	if (inIntro)
+	// Вступление и концовка: листаем страницы
+	if (screen == INTRO || screen == OUTRO)
 	{
 		if (event.sym == nc::KeySym::RETURN || event.sym == nc::KeySym::SPACE)
+			nextPage();
+		return;
+	}
+
+	// Конец: тут только Esc
+	if (screen == THE_END)
+		return;
+
+	// Уровень пройден: Enter — дальше
+	if (levelDone)
+	{
+		if (event.sym == nc::KeySym::RETURN)
 		{
-			introPage++;
-			if (introPage < INTRO_PAGES)
-				showIntroPage();
+			if (levelNumber == 1)
+				startLevel(2);
 			else
-				startGame();
+			{
+				screen = OUTRO;
+				pages = outroPages;
+				pageCount = OUTRO_PAGES;
+				page = 0;
+				music->stop();
+				showGame(false);
+				showPage();
+			}
 		}
 		return;
 	}
 
 	bool jumpKey = event.sym == nc::KeySym::SPACE || event.sym == nc::KeySym::UP || event.sym == nc::KeySym::W;
-	if (jumpKey && !levelDone)
+	if (jumpKey)
 	{
 		if (onGround)
 		{
@@ -228,6 +300,14 @@ void MyEventHandler::onKeyPressed(const nc::KeyboardEvent &event)
 			playSound(jumpSound);
 		}
 	}
+
+	bool dashKey = event.sym == nc::KeySym::LSHIFT || event.sym == nc::KeySym::RSHIFT || event.sym == nc::KeySym::X;
+	if (dashKey && canDash && !usedDash)
+	{
+		dashTimer = DASH_TIME;
+		usedDash = true;
+		playSound(dashSound);
+	}
 }
 
 nc::Texture *MyEventHandler::loadTexture(const char *fileName)
@@ -236,6 +316,12 @@ nc::Texture *MyEventHandler::loadTexture(const char *fileName)
 	nc::Texture *texture = textures.back().get();
 	texture->setMagFiltering(nc::Texture::Filtering::NEAREST); // чтобы пиксели не размывались
 	return texture;
+}
+
+nc::Sprite *MyEventHandler::addSprite(nc::SceneNode *parent, nc::Texture *texture, float x, float y)
+{
+	sprites.push_back(std::make_unique<nc::Sprite>(parent, texture, x, y));
+	return sprites.back().get();
 }
 
 nc::AudioBufferPlayer *MyEventHandler::loadSound(const char *fileName)
@@ -252,41 +338,46 @@ void MyEventHandler::playSound(nc::AudioBufferPlayer *sound)
 	sound->play();
 }
 
-nc::Sprite *MyEventHandler::addSprite(nc::SceneNode *parent, nc::Texture *texture, float x, float y)
+nc::Sprite *MyEventHandler::addLevelSprite(nc::Texture *texture, float x, float y)
 {
-	sprites.push_back(std::make_unique<nc::Sprite>(parent, texture, x, y));
-	return sprites.back().get();
+	levelSprites.push_back(std::make_unique<nc::Sprite>(world.get(), texture, x, y));
+	return levelSprites.back().get();
 }
 
-void MyEventHandler::buildLevel()
+void MyEventHandler::loadTextures()
 {
+	backgrounds[0] = loadTexture("full_level_1.png");
+	backgrounds[1] = loadTexture("full_level_2.png");
 	// У блоков по 9 вариантов, чтобы земля была кривая, как в Paint
-	nc::Texture *grass[9];
-	nc::Texture *ground[9];
 	for (int i = 0; i < 9; i++)
 	{
 		std::string number = std::to_string(i + 1);
 		grass[i] = loadTexture(("grass_" + number + ".png").c_str());
 		ground[i] = loadTexture(("ground_" + number + ".png").c_str());
 	}
-	nc::Texture *spikes = loadTexture("spikes.png");
-	nc::Texture *pixel = loadTexture("pixel.png");
-	nc::Texture *checkpointOff = loadTexture("checkpoint_off.png");
+	spikesTexture = loadTexture("spikes.png");
+	pixelTexture = loadTexture("pixel.png");
+	checkpointOff = loadTexture("checkpoint_off.png");
 	checkpointOn = loadTexture("checkpoint_on.png");
-	nc::Texture *alina = loadTexture("alina.png");
-	nc::Texture *alinaLabel = loadTexture("label_alina.png");
-	nc::Texture *flag = loadTexture("finish_flag.png");
-	nc::Texture *flagLabel = loadTexture("finish_label.png");
+	alinaTexture = loadTexture("alina.png");
+	alinaLabel = loadTexture("label_alina.png");
+	egorTexture = loadTexture("egor.png");
+	egorLabel = loadTexture("label_egor.png");
+	flagTexture = loadTexture("finish_flag.png");
+	flagLabel = loadTexture("finish_label.png");
 	bugTextures[0] = loadTexture("bug_right_1.png");
 	bugTextures[1] = loadTexture("bug_right_2.png");
 	bugTextures[2] = loadTexture("bug_left_1.png");
 	bugTextures[3] = loadTexture("bug_left_2.png");
 	heroLeft = loadTexture("timur_left.png");
 	heroRight = loadTexture("timur_right.png");
+}
 
+void MyEventHandler::buildLevel()
+{
 	for (int row = 0; row < LEVEL_H; row++)
 	{
-		for (int col = 0; col < LEVEL_W; col++)
+		for (int col = 0; col < levelW; col++)
 		{
 			char c = level[row][col];
 			// В nCine ось Y смотрит вверх, а карта написана сверху вниз, поэтому переворачиваем.
@@ -298,12 +389,12 @@ void MyEventHandler::buildLevel()
 			{
 				bool top = (row == 0 || level[row - 1][col] != '#'); // сверху пусто — значит трава
 				if (top)
-					addSprite(world.get(), grass[rand() % 9], x + 5, y + 5);
+					addLevelSprite(grass[rand() % 9], x + 5, y + 5);
 				else
-					addSprite(world.get(), ground[rand() % 9], x + 5, y + 5);
+					addLevelSprite(ground[rand() % 9], x + 5, y + 5);
 			}
 			else if (c == '^')
-				addSprite(world.get(), spikes, x + 5, y + 5);
+				addLevelSprite(spikesTexture, x + 5, y + 5);
 			else if (c == 'P')
 			{
 				startX = x + 5;
@@ -317,60 +408,120 @@ void MyEventHandler::buildLevel()
 				if (c == '*')
 				{
 					thing.y = y + 5;
-					thing.sprite = addSprite(world.get(), pixel, thing.x, thing.y);
+					thing.sprite = addLevelSprite(pixelTexture, thing.x, thing.y);
 					pixelsTotal++;
 				}
 				else if (c == 'x')
 				{
 					thing.y = y + 4;
-					thing.sprite = addSprite(world.get(), bugTextures[0], thing.x, thing.y);
+					thing.sprite = addLevelSprite(bugTextures[0], thing.x, thing.y);
 				}
 				else if (c == 'C')
 				{
 					thing.y = y + 10;
-					thing.sprite = addSprite(world.get(), checkpointOff, thing.x, thing.y);
+					thing.sprite = addLevelSprite(checkpointOff, thing.x, thing.y);
 				}
 				else if (c == 'A')
 				{
 					thing.y = y + 3.5f;
-					thing.sprite = addSprite(world.get(), alina, x + 5.5f, thing.y);
-					addSprite(world.get(), alinaLabel, x + 5.5f, y + 15);
+					thing.sprite = addLevelSprite(alinaTexture, x + 5.5f, thing.y);
+					thing.label = addLevelSprite(alinaLabel, x + 5.5f, y + 15);
+				}
+				else if (c == 'E')
+				{
+					thing.y = y + 3.5f;
+					thing.sprite = addLevelSprite(egorTexture, x + 5.5f, thing.y);
+					thing.label = addLevelSprite(egorLabel, x + 5, y + 15);
 				}
 				else if (c == 'F')
 				{
 					thing.y = y + 13;
-					thing.sprite = addSprite(world.get(), flag, thing.x, thing.y);
-					addSprite(world.get(), flagLabel, x + 5.5f, y + 33);
+					thing.sprite = addLevelSprite(flagTexture, thing.x, thing.y);
+					thing.label = addLevelSprite(flagLabel, x + 5.5f, y + 33);
 				}
 				things.push_back(thing);
 			}
 		}
 	}
-
-	hero = addSprite(world.get(), heroRight, startX, startY);
-	hero->setLayer(2); // Тимур рисуется поверх всего на уровне
 }
 
-void MyEventHandler::showIntroPage()
+void MyEventHandler::startLevel(int number)
 {
-	std::string page = introPages[introPage];
-	page += "\n\n\n\n[Enter] дальше";
-	introText->setString(page.c_str());
-}
+	levelNumber = number;
+	if (number == 1)
+		level = level1;
+	else
+		level = level2;
+	levelW = (int)strlen(level[0]);
+	background->setTexture(backgrounds[number - 1]);
 
-void MyEventHandler::startGame()
-{
-	inIntro = false;
-	introText->setEnabled(false);
-	background->setEnabled(true);
-	world->setEnabled(true);
-	watermark->setEnabled(true);
-	hudText->setEnabled(true);
+	// Убираем всё со старого уровня и строим новый
+	levelSprites.clear();
+	things.clear();
+	pixels = 0;
+	pixelsTotal = 0;
+	levelDone = false;
+	buildLevel();
 
 	heroX = startX;
 	heroY = startY;
-	showMessage("Стрелки или A/D - идти, пробел - прыжок", 4);
-	music->play();
+	speedX = 0;
+	speedY = 0;
+	dashTimer = 0;
+	alinaX = heroX - 12;
+	alinaY = heroY - 1;
+	egorX = heroX - 22;
+	egorY = heroY - 1;
+
+	if (number == 1)
+		showMessage("Стрелки или A/D - идти, пробел - прыжок", 4);
+	else
+		showMessage("Мир становится всё серее.\nАлина: Обнуление близко. Надо найти Егора!", 5);
+}
+
+void MyEventHandler::showGame(bool visible)
+{
+	pageText->setEnabled(!visible);
+	background->setEnabled(visible);
+	world->setEnabled(visible);
+	watermark->setEnabled(visible);
+	hudText->setEnabled(visible);
+	messageText->setEnabled(false);
+	messageTimer = 0;
+}
+
+void MyEventHandler::showPage()
+{
+	std::string text = pages[page];
+	text += "\n\n\n\n[Enter] дальше";
+	pageText->setString(text.c_str());
+}
+
+void MyEventHandler::nextPage()
+{
+	page++;
+	if (page < pageCount)
+	{
+		showPage();
+		return;
+	}
+
+	// Страницы кончились
+	if (screen == INTRO)
+	{
+		screen = GAME;
+		showGame(true);
+		startLevel(1);
+		music->play();
+	}
+	else
+		theEnd();
+}
+
+void MyEventHandler::theEnd()
+{
+	screen = THE_END;
+	pageText->setString("КОНЕЦ\n\nИз пикселя в люди\n\nИгру сделали: Тимур, Алина, Егор\nСпасибо, что играли!\n\n\n[Esc] выход");
 }
 
 void MyEventHandler::showMessage(const char *text, float seconds)
@@ -384,16 +535,31 @@ void MyEventHandler::updateHero(float dt)
 {
 	const nc::KeyboardState &keys = nc::theApplication().inputManager().keyboardState();
 
-	speedX = 0;
-	if (keys.isKeyDown(nc::KeySym::LEFT) || keys.isKeyDown(nc::KeySym::A))
+	if (dashTimer > 0)
 	{
-		speedX = -WALK_SPEED;
-		hero->setTexture(heroLeft);
+		// Рывок: летим быстро вперёд и не падаем
+		dashTimer -= dt;
+		speedX = lookRight ? DASH_SPEED : -DASH_SPEED;
+		speedY = 0;
 	}
-	if (keys.isKeyDown(nc::KeySym::RIGHT) || keys.isKeyDown(nc::KeySym::D))
+	else
 	{
-		speedX = WALK_SPEED;
-		hero->setTexture(heroRight);
+		speedX = 0;
+		if (keys.isKeyDown(nc::KeySym::LEFT) || keys.isKeyDown(nc::KeySym::A))
+		{
+			speedX = -WALK_SPEED;
+			lookRight = false;
+		}
+		if (keys.isKeyDown(nc::KeySym::RIGHT) || keys.isKeyDown(nc::KeySym::D))
+		{
+			speedX = WALK_SPEED;
+			lookRight = true;
+		}
+
+		// Гравитация
+		speedY -= GRAVITY * dt;
+		if (speedY < -300)
+			speedY = -300;
 	}
 
 	// Двигаем по X. Если залезли в стену — ставим вплотную к ней
@@ -406,10 +572,7 @@ void MyEventHandler::updateHero(float dt)
 			heroX = std::floor((heroX - HALF) / TILE) * TILE + TILE + HALF + 0.01f;
 	}
 
-	// Двигаем по Y с гравитацией
-	speedY -= GRAVITY * dt;
-	if (speedY < -300)
-		speedY = -300;
+	// Двигаем по Y
 	heroY += speedY * dt;
 	onGround = false;
 	if (heroInWall())
@@ -419,6 +582,7 @@ void MyEventHandler::updateHero(float dt)
 			heroY = std::floor((heroY - HALF) / TILE) * TILE + TILE + HALF;
 			onGround = true;
 			usedDoubleJump = false;
+			usedDash = false;
 		}
 		else // ударились головой
 			heroY = std::floor((heroY + HALF) / TILE) * TILE - HALF - 0.01f;
@@ -429,7 +593,18 @@ void MyEventHandler::updateHero(float dt)
 	if (tileAt(heroX, heroY - 2) == '^' || heroY < -20)
 		die();
 
+	if (lookRight)
+		hero->setTexture(heroRight);
+	else
+		hero->setTexture(heroLeft);
 	hero->setPosition(std::round(heroX), std::round(heroY));
+
+	// След от рывка за спиной
+	dashTrail->setEnabled(dashTimer > 0);
+	if (lookRight)
+		dashTrail->setPosition(std::round(heroX) - 7, std::round(heroY) + 0.5f);
+	else
+		dashTrail->setPosition(std::round(heroX) + 7, std::round(heroY) + 0.5f);
 }
 
 void MyEventHandler::updateThings(float dt)
@@ -487,23 +662,79 @@ void MyEventHandler::updateThings(float dt)
 		}
 		else if (t.type == 'A' && dx < 25 && dy < 20)
 		{
+			// Алина учит двойному прыжку и идёт с Тимуром
 			t.active = false;
+			t.sprite->setEnabled(false);
+			t.label->setEnabled(false);
 			canDoubleJump = true;
+			alinaWithUs = true;
+			alinaX = t.x;
+			alinaY = t.y;
+			alinaFollower->setEnabled(true);
 			playSound(friendSound);
 			showMessage("Алина: Тимур?! Тебя тоже сюда затянуло?\n"
 			            "Тимур: Отстань, я сам выберусь.\n"
 			            "Алина: Сам ты на эту стену не залезешь.\n"
 			            "Прыгай, а в воздухе прыгни ещё раз!", 8);
 		}
-		else if (t.type == 'F' && dx < 8 && dy < 15)
+		else if (t.type == 'E' && dx < 25 && dy < 20)
 		{
-			levelDone = true;
-			playSound(finishSound);
-			std::string text = "Уровень пройден!\nПиксели: " + std::to_string(pixels) + " из " +
-			                   std::to_string(pixelsTotal) + "\n\nПродолжение следует...";
-			showMessage(text.c_str(), 1000);
+			// Егор учит рывку и тоже идёт с Тимуром
+			t.active = false;
+			t.sprite->setEnabled(false);
+			t.label->setEnabled(false);
+			canDash = true;
+			egorWithUs = true;
+			egorX = t.x;
+			egorY = t.y;
+			egorFollower->setEnabled(true);
+			playSound(friendSound);
+			showMessage("Егор: Тимур? Я думал, тебе всё равно.\n"
+			            "Тимур: Было. Помоги, а? Нам за Разлом.\n"
+			            "Егор: Вот это другое дело! Держи рывок:\n"
+			            "прыгни и жми Shift. Не потом, а сейчас!", 9);
+		}
+		else if (t.type == 'F' && heroX > t.x - 5) // дошёл до флага (даже если перепрыгнул его)
+		{
+			t.active = false;
+			finishLevel();
 		}
 	}
+}
+
+void MyEventHandler::updateFriends(float dt)
+{
+	// Друзья идут за спиной у Тимура и чуть отстают
+	float back = lookRight ? -1.0f : 1.0f;
+	if (alinaWithUs)
+	{
+		alinaX += (heroX + back * 12 - alinaX) * 5 * dt;
+		alinaY += (heroY - 1 - alinaY) * 5 * dt;
+		alinaFollower->setPosition(std::round(alinaX), std::round(alinaY));
+	}
+	if (egorWithUs)
+	{
+		egorX += (heroX + back * 22 - egorX) * 5 * dt;
+		egorY += (heroY - 1 - egorY) * 5 * dt;
+		egorFollower->setPosition(std::round(egorX), std::round(egorY));
+	}
+}
+
+void MyEventHandler::finishLevel()
+{
+	levelDone = true;
+	dashTimer = 0;
+	playSound(finishSound);
+	dashTrail->setEnabled(false);
+
+	std::string text;
+	if (levelNumber == 1)
+		text = "Тимур: ...Спасибо, Алина.\nАлина: Ого, он умеет говорить «спасибо»!\n\n";
+	else
+		text = "Егор: Видишь? Вместе — получилось.\n\n";
+	text += "Уровень " + std::to_string(levelNumber) + " пройден! Пиксели: " + std::to_string(pixels) + " из " +
+	        std::to_string(pixelsTotal) + "\n\n[Enter] дальше";
+	showMessage(text.c_str(), 100000);
 }
 
 void MyEventHandler::die()
@@ -514,13 +745,14 @@ void MyEventHandler::die()
 	heroY = startY;
 	speedX = 0;
 	speedY = 0;
+	dashTimer = 0;
 }
 
 char MyEventHandler::tileAt(float x, float y)
 {
 	int col = (int)std::floor(x / TILE);
 	int row = LEVEL_H - 1 - (int)std::floor(y / TILE);
-	if (col < 0 || col >= LEVEL_W)
+	if (col < 0 || col >= levelW)
 		return '#'; // по бокам уровня невидимая стена
 	if (row < 0 || row >= LEVEL_H)
 		return '.'; // сверху и снизу пусто
