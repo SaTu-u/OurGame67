@@ -130,6 +130,20 @@ void MyEventHandler::onInit()
 	watermark->setEnabled(false);
 	hudText->setEnabled(false);
 	messageText->setEnabled(false);
+
+	// Звуки
+	jumpSound = loadSound("sounds/jump.ogg");
+	pixelSound = loadSound("sounds/pixel.ogg");
+	hurtSound = loadSound("sounds/hurt.ogg");
+	stompSound = loadSound("sounds/stomp.ogg");
+	checkpointSound = loadSound("sounds/checkpoint.ogg");
+	friendSound = loadSound("sounds/friend.ogg");
+	finishSound = loadSound("sounds/finish.ogg");
+
+	// Фоновая музыка. Играет по кругу, начнётся вместе с уровнем
+	music = std::make_unique<nc::AudioStreamPlayer>(nc::fs::joinPath(nc::fs::dataPath(), "sounds/music.ogg").data());
+	music->setLooping(true);
+	music->setGain(0.5f); // громкость: 0 — тишина, 1 — полная
 }
 
 void MyEventHandler::onFrameStart()
@@ -176,6 +190,16 @@ void MyEventHandler::onKeyPressed(const nc::KeyboardEvent &event)
 		return;
 	}
 
+	// M — выключить или включить музыку
+	if (event.sym == nc::KeySym::M)
+	{
+		if (music->isPlaying())
+			music->pause();
+		else if (!inIntro)
+			music->play();
+		return;
+	}
+
 	if (inIntro)
 	{
 		if (event.sym == nc::KeySym::RETURN || event.sym == nc::KeySym::SPACE)
@@ -193,11 +217,15 @@ void MyEventHandler::onKeyPressed(const nc::KeyboardEvent &event)
 	if (jumpKey && !levelDone)
 	{
 		if (onGround)
+		{
 			speedY = JUMP_SPEED;
+			playSound(jumpSound);
+		}
 		else if (canDoubleJump && !usedDoubleJump)
 		{
 			speedY = JUMP_SPEED;
 			usedDoubleJump = true;
+			playSound(jumpSound);
 		}
 	}
 }
@@ -208,6 +236,20 @@ nc::Texture *MyEventHandler::loadTexture(const char *fileName)
 	nc::Texture *texture = textures.back().get();
 	texture->setMagFiltering(nc::Texture::Filtering::NEAREST); // чтобы пиксели не размывались
 	return texture;
+}
+
+nc::AudioBufferPlayer *MyEventHandler::loadSound(const char *fileName)
+{
+	soundBuffers.push_back(std::make_unique<nc::AudioBuffer>(nc::fs::joinPath(nc::fs::dataPath(), fileName).data()));
+	soundPlayers.push_back(std::make_unique<nc::AudioBufferPlayer>(soundBuffers.back().get()));
+	return soundPlayers.back().get();
+}
+
+void MyEventHandler::playSound(nc::AudioBufferPlayer *sound)
+{
+	// Если этот звук ещё играет, начинаем его сначала
+	sound->stop();
+	sound->play();
 }
 
 nc::Sprite *MyEventHandler::addSprite(nc::SceneNode *parent, nc::Texture *texture, float x, float y)
@@ -328,6 +370,7 @@ void MyEventHandler::startGame()
 	heroX = startX;
 	heroY = startY;
 	showMessage("Стрелки или A/D - идти, пробел - прыжок", 4);
+	music->play();
 }
 
 void MyEventHandler::showMessage(const char *text, float seconds)
@@ -404,6 +447,7 @@ void MyEventHandler::updateThings(float dt)
 			t.active = false;
 			t.sprite->setEnabled(false);
 			pixels++;
+			playSound(pixelSound);
 		}
 		else if (t.type == 'x')
 		{
@@ -427,6 +471,7 @@ void MyEventHandler::updateThings(float dt)
 					t.active = false;
 					t.sprite->setEnabled(false);
 					speedY = JUMP_SPEED * 0.6f;
+					playSound(stompSound);
 				}
 				else
 					die();
@@ -438,11 +483,13 @@ void MyEventHandler::updateThings(float dt)
 			t.sprite->setTexture(checkpointOn);
 			startX = t.x;
 			startY = t.y - 10 + HALF;
+			playSound(checkpointSound);
 		}
 		else if (t.type == 'A' && dx < 25 && dy < 20)
 		{
 			t.active = false;
 			canDoubleJump = true;
+			playSound(friendSound);
 			showMessage("Алина: Тимур?! Тебя тоже сюда затянуло?\n"
 			            "Тимур: Отстань, я сам выберусь.\n"
 			            "Алина: Сам ты на эту стену не залезешь.\n"
@@ -451,6 +498,7 @@ void MyEventHandler::updateThings(float dt)
 		else if (t.type == 'F' && dx < 8 && dy < 15)
 		{
 			levelDone = true;
+			playSound(finishSound);
 			std::string text = "Уровень пройден!\nПиксели: " + std::to_string(pixels) + " из " +
 			                   std::to_string(pixelsTotal) + "\n\nПродолжение следует...";
 			showMessage(text.c_str(), 1000);
@@ -461,6 +509,7 @@ void MyEventHandler::updateThings(float dt)
 void MyEventHandler::die()
 {
 	deaths++;
+	playSound(hurtSound);
 	heroX = startX;
 	heroY = startY;
 	speedX = 0;

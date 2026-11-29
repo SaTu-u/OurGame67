@@ -8,6 +8,9 @@
 #include <ncine/Sprite.h>
 #include <ncine/Font.h>
 #include <ncine/TextNode.h>
+#include <ncine/AudioBuffer.h>
+#include <ncine/AudioBufferPlayer.h>
+#include <ncine/AudioStreamPlayer.h>
 
 #include <memory>
 #include <vector>
@@ -44,6 +47,8 @@ class MyEventHandler :
 
   private:
 	nc::Texture *loadTexture(const char *fileName);
+	nc::AudioBufferPlayer *loadSound(const char *fileName);
+	void playSound(nc::AudioBufferPlayer *sound);
 	nc::Sprite *addSprite(nc::SceneNode *parent, nc::Texture *texture, float x, float y);
 	void buildLevel();
 	void showIntroPage();
@@ -65,6 +70,18 @@ class MyEventHandler :
 	std::unique_ptr<nc::TextNode> introText;
 	std::unique_ptr<nc::TextNode> hudText;
 	std::unique_ptr<nc::TextNode> messageText;
+
+	// Звуки. Звук (буфер) должен жить дольше плеера, который его играет
+	std::vector<std::unique_ptr<nc::AudioBuffer>> soundBuffers;
+	std::vector<std::unique_ptr<nc::AudioBufferPlayer>> soundPlayers;
+	std::unique_ptr<nc::AudioStreamPlayer> music; // фоновая музыка
+	nc::AudioBufferPlayer *jumpSound = nullptr;
+	nc::AudioBufferPlayer *pixelSound = nullptr;
+	nc::AudioBufferPlayer *hurtSound = nullptr;
+	nc::AudioBufferPlayer *stompSound = nullptr;
+	nc::AudioBufferPlayer *checkpointSound = nullptr;
+	nc::AudioBufferPlayer *friendSound = nullptr;
+	nc::AudioBufferPlayer *finishSound = nullptr;
 
 	nc::Sprite *background = nullptr;
 	nc::Sprite *watermark = nullptr;
