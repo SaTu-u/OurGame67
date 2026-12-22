@@ -10,6 +10,27 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdio>
+#include <thread>
+#include <vector>
+
+// Для консоли (1 этап)
+#if defined(_WIN32)
+	#ifndef WIN32_LEAN_AND_MEAN
+		#define WIN32_LEAN_AND_MEAN
+	#endif
+	#ifndef NOMINMAX
+		#define NOMINMAX
+	#endif
+	#include <windows.h>
+#elif !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+	#include <sys/select.h>
+	#include <termios.h>
+	#include <unistd.h>
+#endif
 
 // Размеры. Игра рисуется как будто в окне 320x180, а потом всё увеличено в 3 раза
 const int TILE = 10;      // одна клетка уровня 10x10 пикселей
@@ -93,6 +114,719 @@ const char *level2[LEVEL_H] = {
 	"###################...##########################...#######################################...........###################",
 };
 
+// ===================== 1 этап: консоль =====================
+// Тимур стал пикселем. Ходим по консоли, собираем биты (8 бит = 1 байт) и идём в портал.
+// Этап проходится до того, как откроется окно игры.
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+
+const int CON_W = 60;       // размер карты в символах
+const int CON_H = 18;
+const int SECTORS = 3;
+const int BITS_ON_MAP = 4;  // сколько битов лежит на карте одновременно
+const int MAX_LIGHT = 5;    // яркость — это здоровье Тимура
+
+// Карты секторов. # стена  @ старт  % отсюда лезут жуки  > портал
+const char *consoleMaps[SECTORS][CON_H] = {
+	{
+		"############################################################",
+		"#@.....................#...................................#",
+		"#......................#...................................#",
+		"#......#####...........#..........######.........%.........#",
+		"#......#...................................................#",
+		"#......#..............................................######",
+		"#..........................######..........................#",
+		"#..................#............#..........................#",
+		"#########..........#............#.........#................#",
+		"#..................#......................#.......####.....#",
+		"#..................######.................#................#",
+		"#.......%..................................................#",
+		"#.................................#####....................#",
+		"#...........####......................#............>.......#",
+		"#..............#......................#....................#",
+		"#..............#...........%...............######..........#",
+		"#..........................................................#",
+		"############################################################",
+	},
+	{
+		"############################################################",
+		"#....................%.....................................#",
+		"#.....#.....#.....#.....#.....#.....#.....#.....#.....#....#",
+		"#.....#..%..#.....#.....#.....#.....#.....#..%..#.....#....#",
+		"#.....###...#.....###...#.....###...#.....###...#.....###..#",
+		"#.....#.....#.....#.....#.....#.....#.....#.....#.....#....#",
+		"#.....#.....#.....#.....#.....#.....#.....#.....#.....#....#",
+		"#..........................................................#",
+		"#@............###...........................###............#",
+		"#...............................###......................>.#",
+		"#..........................................................#",
+		"#.....#.....#.....#.....#.....#.....#.....#.....#.....#....#",
+		"#.....#.....#.....#.....#.....#.....#.....#.....#.....#....#",
+		"#.....#...###.....#...###.....#...###.....#...###.....#....#",
+		"#.....#.....#.....#.....#..%..#.....#..%..#.....#.....#....#",
+		"#.....#.....#.....#.....#.....#.....#.....#.....#.....#....#",
+		"#..........................................................#",
+		"############################################################",
+	},
+	{
+		"############################################################",
+		"#@.........................%...............................#",
+		"#........................................................%.#",
+		"#....########################..########################....#",
+		"#....#................................................#....#",
+		"#....#........########..######################....%...#....#",
+		"#....#...###..#..............................#........#....#",
+		"#....#........#........###############.......#........#....#",
+		"#.................#...........>......#...#...#.............#",
+		"#.............#...#....#.................#.................#",
+		"#....#........#........###############.......#........#....#",
+		"#....#...%....#..............................#..###...#....#",
+		"#....#........#######################..#######........#....#",
+		"#....#................................................#....#",
+		"#....########################..########################....#",
+		"#.%......................................................%.#",
+		"#..........................................................#",
+		"############################################################",
+	},
+};
+
+const int sectorBytes[SECTORS] = { 2, 3, 3 };             // сколько байт собрать
+const float sectorBugStep[SECTORS] = { 0.55f, 0.45f, 0.4f }; // раз во сколько секунд жук делает шаг
+const bool sectorWipe[SECTORS] = { false, true, true };   // приходит ли Обнуление
+const bool sectorDark[SECTORS] = { false, false, true };  // темно ли
+
+// Тексты перед секторами и после них
+const char *consoleIntro =
+	"> Вечер. На телефоне — сообщения от Алины и Егора. Опять про общий проект.\n"
+	"> «Мне всё равно. Делайте сами», — напечатал Тимур, выключил экран и уснул.\n"
+	"> Проснулся он не дома.\n"
+	"> Чёрная пустота. Мигающий курсор. И странное чувство, что курсор — это он сам.\n"
+	"Тимур: Эй! Есть кто-нибудь?.. Ладно. Мне и одному нормально.\n"
+	"> Ты в параллельном мире. Когда-то он был точно таким же, как твой.\n"
+	"> Теперь от него осталась одна командная строка.\n"
+	"> Цель: собери 2 байта данных и найди портал «>». Жуки кусаются.";
+
+const char *sectorIntro[SECTORS] = {
+	"> Сектор 1. Пустота.",
+	"> Сектор 2. Архив. Здесь хранилось всё, что этот мир знал о себе.\n"
+	"???: Слышишь меня? Хорошо. Тогда слушай.\n"
+	"???: Этот мир не взорвали и не захватили. Всем просто стало всё равно.\n"
+	"???: И тогда пришло Обнуление. Оно стирает всё, что стоит на месте.\n"
+	"Тимур: А ты кто? И почему я должен тебя слушать?\n"
+	"???: Не должен. Наш Тимур тоже никого не слушал.\n"
+	"Тимур: Какой ещё «наш Тимур»?..\n"
+	"> Цель: собери 3 байта. Когда пойдёт Обнуление — двигайся, не стой.",
+	"> Сектор 3. Ядро. Здесь не осталось даже света.\n"
+	"Тимур: Эй, голос. Ты тут?\n"
+	"???: Тут. Меня зовут Алина.\n"
+	"Тимур: Алина?! Погоди. Я же тебе вчера написал, что...\n"
+	"Алина: Что тебе всё равно. Я знаю. Только писал ты не мне.\n"
+	"Алина: Я — Алина этого мира. Та, что осталась, когда всё остальное стёрли.\n"
+	"> Цель: собери 3 байта в темноте. Биты светятся — иди на свет.",
+};
+
+// Реплики после каждого собранного байта
+const char *byteLines[SECTORS][3] = {
+	{ "???: Ты двигаешься. Значит, тебя ещё не стёрло.", "???: Иди к порталу. И не останавливайся — здесь это плохо кончается.", "" },
+	{ "???: Неплохо. Теперь у тебя есть рывок. Жми Tab, когда прижмут.", "Тимур: Я бы и сам разобрался.\n???: Конечно. «Сам». Я это уже слышала.", "???: Портал открыт. Дальше темно. Я буду рядом, хочешь ты этого или нет." },
+	{ "Алина: Видишь? В темноте проще, когда кто-то говорит, куда идти.", "Тимур: Алина... а что стало с вашим Тимуром?\nАлина: Дойдёшь до портала — расскажу.", "Алина: Портал. Беги. За ним у мира снова появится форма. Кривая, но форма." },
+};
+
+const char *consoleOutro =
+	"> Восемь байт. Шестьдесят четыре бита — всё, что удалось спасти из мира, которому стало всё равно.\n"
+	"> Тимур шагнул в портал — и почувствовал, что у него появляются стороны. Целых четыре.\n"
+	"Тимур: Я... квадрат?\n"
+	"Алина: Привыкай. Мир вспоминает себя по кусочку. Начал с тебя."
+	"\n\n> Восстановление видеодрайвера pixel_gfx v0.1-beta\n"
+	"> Графика может выглядеть стрёмно. Мы предупредили.";
+
+enum ConKey
+{
+	KEY_NONE,
+	KEY_GO_UP,
+	KEY_GO_DOWN,
+	KEY_GO_LEFT,
+	KEY_GO_RIGHT,
+	KEY_USE_ERASE,
+	KEY_USE_DASH,
+	KEY_OK,
+	KEY_QUIT,
+	KEY_OTHER
+};
+
+// ---- Работа с консолью (Windows и Linux по-разному) ----
+
+#if defined(_WIN32)
+HANDLE conOut = INVALID_HANDLE_VALUE;
+HANDLE conIn = INVALID_HANDLE_VALUE;
+bool conCreated = false; // консоль открыли мы сами, значит, сами и закроем
+bool conColors = false;  // умеет ли консоль цвета
+#else
+termios conOldMode;
+#endif
+
+// Убирает из строки цвета, если консоль их не понимает
+std::string noColors(const std::string &text)
+{
+	std::string result;
+	for (size_t i = 0; i < text.size(); i++)
+	{
+		if (text[i] == '\033')
+		{
+			while (i < text.size() && !std::isalpha((unsigned char)text[i]))
+				i++;
+		}
+		else
+			result += text[i];
+	}
+	return result;
+}
+
+void conWrite(const std::string &text)
+{
+#if defined(_WIN32)
+	std::string out = conColors ? text : noColors(text);
+	int length = MultiByteToWideChar(CP_UTF8, 0, out.c_str(), (int)out.size(), nullptr, 0);
+	if (length <= 0)
+		return;
+	std::wstring wide(length, L' ');
+	MultiByteToWideChar(CP_UTF8, 0, out.c_str(), (int)out.size(), &wide[0], length);
+	DWORD written = 0;
+	WriteConsoleW(conOut, wide.c_str(), (DWORD)wide.size(), &written, nullptr);
+#else
+	std::fwrite(text.c_str(), 1, text.size(), stdout);
+	std::fflush(stdout);
+#endif
+}
+
+// Стереть экран и встать в левый верхний угол
+void conClear()
+{
+#if defined(_WIN32)
+	CONSOLE_SCREEN_BUFFER_INFO info;
+	GetConsoleScreenBufferInfo(conOut, &info);
+	COORD start = { 0, 0 };
+	DWORD written = 0;
+	DWORD cells = info.dwSize.X * info.dwSize.Y;
+	FillConsoleOutputCharacterW(conOut, L' ', cells, start, &written);
+	FillConsoleOutputAttribute(conOut, info.wAttributes, cells, start, &written);
+	SetConsoleCursorPosition(conOut, start);
+#else
+	conWrite("\033[2J\033[H");
+#endif
+}
+
+// Встать в левый верхний угол без стирания, чтобы картинка не мигала
+void conHome()
+{
+#if defined(_WIN32)
+	COORD start = { 0, 0 };
+	SetConsoleCursorPosition(conOut, start);
+#else
+	conWrite("\033[H");
+#endif
+}
+
+void conOpen()
+{
+#if defined(_WIN32)
+	if (GetConsoleWindow() == nullptr)
+		conCreated = AllocConsole() != 0;
+	conOut = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+	conIn = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+	SetConsoleTitleW(L"PIXEL OS");
+
+	DWORD mode = 0;
+	GetConsoleMode(conOut, &mode);
+	conColors = SetConsoleMode(conOut, mode | 0x0004) != 0; // 0x0004 — цвета ANSI
+
+	COORD size = { 100, 300 };
+	SetConsoleScreenBufferSize(conOut, size);
+	SMALL_RECT window = { 0, 0, 99, 31 };
+	SetConsoleWindowInfo(conOut, TRUE, &window);
+	FlushConsoleInputBuffer(conIn);
+#else
+	tcgetattr(STDIN_FILENO, &conOldMode);
+	termios raw = conOldMode;
+	raw.c_lflag &= ~(ICANON | ECHO); // клавиши приходят сразу и не печатаются
+	tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
+	conWrite("\033[?25l"); // спрятать курсор
+#endif
+	conClear();
+}
+
+void conClose()
+{
+	conClear();
+#if defined(_WIN32)
+	CloseHandle(conOut);
+	CloseHandle(conIn);
+	if (conCreated)
+		FreeConsole();
+#else
+	conWrite("\033[?25h");
+	tcsetattr(STDIN_FILENO, TCSAFLUSH, &conOldMode);
+#endif
+}
+
+// Нажатая клавиша или KEY_NONE, если ничего не нажимали. Не ждёт
+ConKey conKey()
+{
+#if defined(_WIN32)
+	DWORD count = 0;
+	while (GetNumberOfConsoleInputEvents(conIn, &count) && count > 0)
+	{
+		INPUT_RECORD record;
+		DWORD read = 0;
+		ReadConsoleInputW(conIn, &record, 1, &read);
+		if (record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown)
+			continue;
+		// Коды клавиш не зависят от раскладки: WASD работает и на русской
+		switch (record.Event.KeyEvent.wVirtualKeyCode)
+		{
+			case VK_UP: case 'W': return KEY_GO_UP;
+			case VK_DOWN: case 'S': return KEY_GO_DOWN;
+			case VK_LEFT: case 'A': return KEY_GO_LEFT;
+			case VK_RIGHT: case 'D': return KEY_GO_RIGHT;
+			case VK_SPACE: return KEY_USE_ERASE;
+			case VK_TAB: return KEY_USE_DASH;
+			case VK_RETURN: return KEY_OK;
+			case VK_ESCAPE: return KEY_QUIT;
+			default: return KEY_OTHER;
+		}
+	}
+	return KEY_NONE;
+#else
+	fd_set set;
+	FD_ZERO(&set);
+	FD_SET(STDIN_FILENO, &set);
+	timeval wait = { 0, 0 };
+	if (select(STDIN_FILENO + 1, &set, nullptr, nullptr, &wait) <= 0)
+		return KEY_NONE;
+
+	char c = 0;
+	if (read(STDIN_FILENO, &c, 1) != 1)
+		return KEY_QUIT; // ввод закрыт
+
+	if (c == '\033')
+	{
+		// Стрелка — это три символа: Esc [ A. Одиночный Esc — выход
+		FD_ZERO(&set);
+		FD_SET(STDIN_FILENO, &set);
+		timeval pause = { 0, 20000 };
+		char tail[2] = { 0, 0 };
+		if (select(STDIN_FILENO + 1, &set, nullptr, nullptr, &pause) <= 0 || read(STDIN_FILENO, tail, 2) != 2)
+			return KEY_QUIT;
+		if (tail[1] == 'A') return KEY_GO_UP;
+		if (tail[1] == 'B') return KEY_GO_DOWN;
+		if (tail[1] == 'C') return KEY_GO_RIGHT;
+		if (tail[1] == 'D') return KEY_GO_LEFT;
+		return KEY_OTHER;
+	}
+	if (c == 'w' || c == 'W') return KEY_GO_UP;
+	if (c == 's' || c == 'S') return KEY_GO_DOWN;
+	if (c == 'a' || c == 'A') return KEY_GO_LEFT;
+	if (c == 'd' || c == 'D') return KEY_GO_RIGHT;
+	if (c == ' ') return KEY_USE_ERASE;
+	if (c == '\t') return KEY_USE_DASH;
+	if (c == '\n' || c == '\r') return KEY_OK;
+	return KEY_OTHER;
+#endif
+}
+
+void conSleep(int milliseconds)
+{
+	std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+}
+
+// Выйти из игры прямо из консоли
+void conExit()
+{
+	conClose();
+	std::exit(0);
+}
+
+// Показать страницу текста и ждать Enter
+void conPage(const std::string &text)
+{
+	conClear();
+	conWrite("\n" + text + "\n\n\n[Enter] дальше    [Esc] выход\n");
+	while (conKey() != KEY_NONE) // забываем клавиши, нажатые заранее
+		;
+	while (true)
+	{
+		ConKey key = conKey();
+		if (key == KEY_OK)
+			return;
+		if (key == KEY_QUIT)
+			conExit();
+		conSleep(30);
+	}
+}
+
+// Дополняет строку пробелами до 95 символов, чтобы стереть остатки прошлого кадра.
+// Русская буква занимает 2 байта, поэтому считаем символы, а не байты
+std::string conLine(const std::string &text)
+{
+	int length = 0;
+	for (char c : text)
+	{
+		if ((c & 0xC0) != 0x80)
+			length++;
+	}
+	return text + std::string(length < 95 ? 95 - length : 0, ' ') + "\n";
+}
+
+// ---- Сама игра в консоли ----
+
+struct ConPoint
+{
+	int x = 0;
+	int y = 0;
+};
+
+struct ConBit
+{
+	ConPoint p;
+	char value = '0';
+};
+
+bool samePoint(ConPoint a, ConPoint b)
+{
+	return a.x == b.x && a.y == b.y;
+}
+
+bool conWall(int sector, ConPoint p)
+{
+	if (p.x < 0 || p.x >= CON_W || p.y < 0 || p.y >= CON_H)
+		return true;
+	return consoleMaps[sector][p.y][p.x] == '#';
+}
+
+// Случайная пустая клетка не слишком близко к Тимуру
+ConPoint conFreeCell(int sector, ConPoint hero)
+{
+	while (true)
+	{
+		ConPoint p;
+		p.x = 1 + rand() % (CON_W - 2);
+		p.y = 1 + rand() % (CON_H - 2);
+		if (consoleMaps[sector][p.y][p.x] == '.' && std::abs(p.x - hero.x) + std::abs(p.y - hero.y) > 8)
+			return p;
+	}
+}
+
+// Пройти один сектор. skills — сколько байт уже собрано за всю игру (от этого зависят навыки)
+void conSector(int sector, int &totalBytes)
+{
+	const int bytesAtStart = totalBytes;
+
+	while (true) // если Тимура стёрли, сектор начинается заново
+	{
+		totalBytes = bytesAtStart;
+		ConPoint hero, portal;
+		std::vector<ConPoint> nests, bugs;
+		std::vector<ConBit> bits;
+
+		for (int y = 0; y < CON_H; y++)
+		{
+			for (int x = 0; x < CON_W; x++)
+			{
+				char c = consoleMaps[sector][y][x];
+				ConPoint p;
+				p.x = x;
+				p.y = y;
+				if (c == '@')
+					hero = p;
+				else if (c == '>')
+					portal = p;
+				else if (c == '%')
+					nests.push_back(p);
+			}
+		}
+		bugs = nests;
+
+		int bytes = 0;
+		std::string current; // биты текущего байта
+		std::string message = "Собирай биты 0 и 1: просто наступай на них.";
+		int light = MAX_LIGHT;
+		ConPoint look; // куда смотрит Тимур (для рывка)
+		look.x = 1;
+
+		// Таймеры, в секундах
+		float bugTimer = 0, spawnTimer = 0, safeTimer = 2, eraseTimer = 0, dashCooldown = 0;
+		float wipeTimer = 15, stillTimer = 0;
+		int wipeColumn = -1; // где сейчас идёт Обнуление, -1 — его нет
+		float wipeStep = 0;
+		const float dt = 0.05f;
+
+		conClear();
+		while (light > 0)
+		{
+			bool portalOpen = bytes >= sectorBytes[sector];
+
+			// --- Клавиши ---
+			ConKey key = conKey();
+			if (key == KEY_QUIT)
+				conExit();
+
+			ConPoint move;
+			if (key == KEY_GO_UP) move.y = -1;
+			if (key == KEY_GO_DOWN) move.y = 1;
+			if (key == KEY_GO_LEFT) move.x = -1;
+			if (key == KEY_GO_RIGHT) move.x = 1;
+
+			int steps = 0;
+			if (move.x != 0 || move.y != 0)
+			{
+				look = move;
+				steps = 1;
+			}
+			if (key == KEY_USE_DASH && totalBytes >= 3 && dashCooldown <= 0)
+			{
+				steps = 5; // рывок на 5 клеток сквозь жуков
+				dashCooldown = 3;
+				safeTimer = std::max(safeTimer, 0.5f);
+			}
+			if (key == KEY_USE_ERASE && totalBytes >= 1 && eraseTimer <= 0)
+			{
+				// Backspace стирает жуков вокруг
+				for (size_t i = 0; i < bugs.size();)
+				{
+					if (std::abs(bugs[i].x - hero.x) <= 2 && std::abs(bugs[i].y - hero.y) <= 2)
+						bugs.erase(bugs.begin() + i);
+					else
+						i++;
+				}
+				eraseTimer = 3;
+			}
+
+			for (int i = 0; i < steps; i++)
+			{
+				ConPoint next = hero;
+				next.x += look.x;
+				next.y += look.y;
+				if (conWall(sector, next))
+					break;
+				hero = next;
+				stillTimer = 0;
+
+				for (size_t b = 0; b < bits.size(); b++)
+				{
+					if (!samePoint(bits[b].p, hero) || bytes >= sectorBytes[sector])
+						continue;
+					current += bits[b].value;
+					bits.erase(bits.begin() + b);
+					if (current.size() == 8)
+					{
+						current.clear();
+						message = byteLines[sector][bytes];
+						bytes++;
+						totalBytes++;
+						if (totalBytes == 1)
+							message += "\nОткрыт навык Backspace: [Пробел] стирает жуков вокруг.";
+						if (totalBytes == 3)
+							message += "\nОткрыт навык Tab: рывок на 5 клеток сквозь жуков.";
+					}
+					break;
+				}
+			}
+
+			if (portalOpen && samePoint(hero, portal))
+				return;
+
+			// --- Жуки ---
+			bugTimer += dt;
+			if (bugTimer >= sectorBugStep[sector])
+			{
+				bugTimer = 0;
+				for (ConPoint &bug : bugs)
+				{
+					ConPoint next = bug;
+					bool isNear = std::abs(hero.x - bug.x) + std::abs(hero.y - bug.y) < 16;
+					if (isNear && rand() % 4 != 0) // чаще всего ползут к Тимуру
+					{
+						if (std::abs(hero.x - bug.x) > std::abs(hero.y - bug.y))
+							next.x += hero.x > bug.x ? 1 : -1;
+						else
+							next.y += hero.y > bug.y ? 1 : -1;
+					}
+					else
+					{
+						int side = rand() % 4;
+						next.x += side == 0 ? 1 : (side == 1 ? -1 : 0);
+						next.y += side == 2 ? 1 : (side == 3 ? -1 : 0);
+					}
+					if (!conWall(sector, next))
+						bug = next;
+				}
+			}
+			for (size_t i = 0; i < bugs.size(); i++)
+			{
+				if (samePoint(bugs[i], hero) && safeTimer <= 0)
+				{
+					bugs.erase(bugs.begin() + i);
+					light--;
+					safeTimer = 1.5f;
+					message = "Жук укусил! Яркость упала.";
+					break;
+				}
+			}
+
+			// Из гнёзд выползают новые жуки
+			spawnTimer += dt;
+			if (spawnTimer >= 5)
+			{
+				spawnTimer = 0;
+				ConPoint nest = nests[rand() % nests.size()];
+				if (bugs.size() < nests.size() && std::abs(nest.x - hero.x) + std::abs(nest.y - hero.y) > 6)
+					bugs.push_back(nest);
+			}
+
+			// Новые биты
+			while (!portalOpen && (int)bits.size() < BITS_ON_MAP)
+			{
+				ConBit bit;
+				bit.p = conFreeCell(sector, hero);
+				bit.value = rand() % 2 ? '1' : '0';
+				bits.push_back(bit);
+			}
+
+			// --- Обнуление: полоса идёт по карте, и кто стоит на месте, того стирает ---
+			if (sectorWipe[sector])
+			{
+				if (wipeColumn < 0)
+				{
+					wipeTimer -= dt;
+					if (wipeTimer <= 0)
+					{
+						wipeColumn = 0;
+						stillTimer = 0;
+					}
+				}
+				else
+				{
+					stillTimer += dt;
+					wipeStep += dt;
+					if (wipeStep >= 0.1f)
+					{
+						wipeStep = 0;
+						wipeColumn++;
+					}
+					if (stillTimer >= 0.8f)
+					{
+						stillTimer = 0;
+						light--;
+						message = "Обнуление стирает то, что стоит на месте. Двигайся!";
+					}
+					if (wipeColumn >= CON_W)
+					{
+						wipeColumn = -1;
+						wipeTimer = 15;
+					}
+				}
+			}
+
+			safeTimer -= dt;
+			eraseTimer -= dt;
+			dashCooldown -= dt;
+
+			// --- Рисуем кадр ---
+			std::string frame = "PIXEL OS v0.0.1 | СЕКТОР " + std::to_string(sector + 1) + "\n";
+			for (int y = 0; y < CON_H; y++)
+			{
+				for (int x = 0; x < CON_W; x++)
+				{
+					ConPoint p;
+					p.x = x;
+					p.y = y;
+					bool seen = !sectorDark[sector] ||
+					            (std::abs(x - hero.x) <= 8 && std::abs(y - hero.y) <= 4);
+					std::string cell = " ";
+					if (seen)
+						cell = conWall(sector, p) ? "#" : ".";
+					if (x == wipeColumn && !conWall(sector, p))
+						cell = "\033[97m|\033[0m";
+					if (samePoint(p, portal) && (seen || portalOpen))
+						cell = portalOpen ? "\033[96m>\033[0m" : "\033[90m>\033[0m";
+					for (const ConBit &bit : bits) // биты светятся и в темноте
+					{
+						if (samePoint(p, bit.p))
+							cell = std::string("\033[92m") + bit.value + "\033[0m";
+					}
+					for (const ConPoint &bug : bugs)
+					{
+						if (seen && samePoint(p, bug))
+							cell = "\033[91m%\033[0m";
+					}
+					if (samePoint(p, hero))
+						cell = "\033[93m@\033[0m";
+					frame += cell;
+				}
+				frame += "\n";
+			}
+
+			frame += conLine("Яркость: " + std::string(std::max(light, 0), '*') + "   Байты: " + std::to_string(bytes) +
+			                 "/" + std::to_string(sectorBytes[sector]) + "   Текущий байт: " + current +
+			                 std::string(8 - current.size(), '_'));
+			frame += conLine(bytes >= sectorBytes[sector] ? "ЦЕЛЬ: беги к порталу >" : "ЦЕЛЬ: собери биты");
+			if (!sectorWipe[sector])
+				frame += conLine("");
+			else if (wipeColumn < 0)
+				frame += conLine("ОБНУЛЕНИЕ ЧЕРЕЗ " + std::to_string((int)wipeTimer + 1));
+			else
+				frame += conLine("ИДЁТ ОБНУЛЕНИЕ! Не стой!");
+			std::string help = "Стрелки/WASD - ходить";
+			if (totalBytes >= 1)
+				help += "  Пробел - стереть";
+			if (totalBytes >= 3)
+				help += "  Tab - рывок";
+			frame += conLine(help + "  Esc - выход");
+			frame += conLine("");
+
+			// Реплика занимает до трёх строк
+			std::string line;
+			int lines = 0;
+			for (char c : message + "\n")
+			{
+				if (c != '\n')
+				{
+					line += c;
+					continue;
+				}
+				frame += conLine(line);
+				line.clear();
+				lines++;
+			}
+			for (; lines < 3; lines++)
+				frame += conLine("");
+
+			conHome();
+			conWrite(frame);
+			conSleep((int)(dt * 1000));
+		}
+
+		conPage("> Тимура стёрли.\n> Но пока кому-то не всё равно, можно начать сектор заново.");
+	}
+}
+
+void runConsoleStage()
+{
+	conOpen();
+	conPage(consoleIntro);
+
+	int totalBytes = 0;
+	for (int sector = 0; sector < SECTORS; sector++)
+	{
+		conPage(sectorIntro[sector]);
+		conSector(sector, totalBytes);
+	}
+
+	conPage(consoleOutro);
+	conClose();
+}
+
+#endif
+
 nctl::UniquePtr<nc::IAppEventHandler> createAppEventHandler()
 {
 	return nctl::makeUnique<MyEventHandler>();
@@ -115,6 +849,11 @@ void MyEventHandler::onPreInit(nc::AppConfiguration &config)
 	config.window.title = "Из пикселя в люди";
 	config.window.iconFilename = "icon48.png";
 	config.window.resolution.set(SCREEN_W * SCALE, SCREEN_H * SCALE);
+
+	// 1 этап: сначала играем в консоли, потом откроется окно игры
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+	runConsoleStage();
+#endif
 }
 
 void MyEventHandler::onInit()
