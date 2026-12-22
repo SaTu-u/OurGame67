@@ -610,6 +610,10 @@ void conSector(int sector, int &totalBytes)
 				hero = next;
 				stillTimer = 0;
 
+				// Портал засчитываем сразу на каждом шаге, чтобы рывок не проскочил его насквозь
+				if (portalOpen && samePoint(hero, portal))
+					return;
+
 				for (size_t b = 0; b < bits.size(); b++)
 				{
 					if (!samePoint(bits[b].p, hero) || bytes >= sectorBytes[sector])
@@ -630,9 +634,6 @@ void conSector(int sector, int &totalBytes)
 					break;
 				}
 			}
-
-			if (portalOpen && samePoint(hero, portal))
-				return;
 
 			// --- Жуки ---
 			bugTimer += dt;
